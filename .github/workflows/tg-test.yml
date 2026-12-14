@@ -1,0 +1,23 @@
+name: tg-test
+on:
+  workflow_dispatch:
+    inputs:
+      channels:
+        description: "نام کانال‌ها با فاصله، بدون @"
+        required: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch
+        env:
+          CH: ${{ inputs.channels }}
+        run: |
+          for c in $CH; do
+            code=$(curl -sS -L -o p1.html -w "%{http_code}" "https://t.me/s/$c" || echo 000)
+            n1=$(grep -o 'tgme_widget_message_wrap' p1.html | wc -l)
+            first=$(grep -o 'data-post="[^"]*"' p1.html | head -1 | sed 's/.*\///; s/"//')
+            code2=$(curl -sS -L -o p2.html -w "%{http_code}" "https://t.me/s/$c?before=$first" || echo 000)
+            n2=$(grep -o 'tgme_widget_message_wrap' p2.html | wc -l)
+            echo "$c: صفحه۱ HTTP $code پست=$n1 | صفحهٔ قبلی HTTP $code2 پست=$n2"
+          done
