@@ -2,9 +2,9 @@
 // Runs on a GitHub Actions runner (outside Iran), NOT on the Iranian VPS and NOT on Cloudflare. No dependencies; Node 18+.
 //
 // Output (one folder, published by the workflow to a `data` branch):
-//   <channel>.json : { channel, fetchedAt, backfillDone, posts: [{ id, t, v, x, h }] }   newest first
+//   <channel>.json : { channel, title (display name, ADR 1035), fetchedAt, backfillDone, posts: [{ id, t, v, x, h }] }   newest first
 //     id = Telegram post number, t = ISO time, v = views (number|null), x = text cut at MAX_TEXT chars, h = ALL hashtags of the full text
-//   index.json     : { generatedAt, keepDays, channels: [{ channel, ok, count, newestId, newestT, backfillDone, error? }] }
+//   index.json     : { generatedAt, keepDays, channels: [{ channel, title, ok, count, newestId, newestT, backfillDone, error? }] }
 // The symbol matching is NOT done here: the VPS has the catalog and can improve its rules without refetching (phase 2).
 //
 // The channel list comes from the owner's admin dashboard through the public route `GET <api>/v1/tg-channels/public` (--channels-url or
@@ -59,6 +59,15 @@ export function hashtags(text) {
   return [...out];
 }
 
+// The channel's display name (ADR 1035) from the preview header: <div class="tgme_channel_info_header_title"><span dir="auto">NAME</span></div>.
+// Not verified against the live site (like the other class names); null when not found, and the old name is kept.
+export function parseTitle(html) {
+  const m = /<div class="tgme_channel_info_header_title"[^>]*>([\s\S]*?)<\/div>/.exec(html);
+  if (!m) return null;
+  const t = htmlToText(m[1]).replace(/\s+/g, " ").trim();
+  return t ? t.slice(0, 80) : null;
+}
+
 // ids = EVERY message number on the page (media-only ones too, they drive the paging); posts = only those with text.
 export function parsePage(html) {
   const ids = [];
@@ -108,7 +117,7 @@ export async function fetchPage(channel, before, { timeoutMs = 20000, tries = 3 
 
 // existing = the channel file's content (or null). Returns the new file content; throws when the very first page fails or shows no posts.
 export async function collectChannel(channel, existing, opts = {}) {
-  const { now = Date.now(), keepDays = 90, maxPages = 150, gapMs = 800, getPage = fetchPage, onlyHashtagged = false, deadline = Infinity } = opts;
+  const { now = Date.now(), keepDays = 183, maxPages = 150, gapMs = 800, getPage = fetchPage, onlyHashtagged = false, deadline = Infinity } = opts;
   const cutoff = now - keepDays * 86400000;
   let byId = new Map((existing?.posts ?? []).map((p) => [p.id, p]));
   const storedMax = byId.size ? Math.max(...byId.keys()) : 0;
@@ -119,6 +128,7 @@ export async function collectChannel(channel, existing, opts = {}) {
   const fetched = new Map();
   let pages = 0;
   let backfillDone = existing?.backfillDone === true;
+  let title = null;
   const keep = (p) => !onlyHashtagged || p.h.length > 0;
 
   const walk = async (startBefore, stopOnKnown, useDeadline) => {
@@ -130,6 +140,7 @@ export async function collectChannel(channel, existing, opts = {}) {
       }
       const html = await getPage(channel, before);
       pages++;
+      if (title === null) title = parseTitle(html);
       const { ids, posts } = parsePage(html);
       if (ids.length === 0) {
         if (pages === 1) throw new Error("no posts on the preview (private channel, or the web preview is off)");
@@ -168,7 +179,7 @@ export async function collectChannel(channel, existing, opts = {}) {
   const posts = [...byId.values()]
     .filter((p) => { const ms = Date.parse(p.t ?? ""); return !Number.isFinite(ms) || ms >= cutoff; })
     .sort((x, y) => y.id - x.id);
-  return { channel, fetchedAt: new Date(now).toISOString(), backfillDone, newestSeen: seenMax || null, oldestSeen: Number.isFinite(seenMin) ? seenMin : null, posts, pages };
+  return { channel, title: title ?? existing?.title ?? null, fetchedAt: new Date(now).toISOString(), backfillDone, newestSeen: seenMax || null, oldestSeen: Number.isFinite(seenMin) ? seenMin : null, posts, pages };
 }
 
 async function readJson(file) {
@@ -188,7 +199,7 @@ export async function run({ configPath, outDir, listUrl = "", loadList = loadCha
   const startedAt = Date.now();
   const deadline = startedAt + budgetMs;
   const cfg = (await readJson(configPath)) ?? {};
-  const keepDays = Number.isInteger(cfg.keepDays) && cfg.keepDays > 0 && cfg.keepDays <= 120 ? cfg.keepDays : 90;
+  const keepDays = Number.isInteger(cfg.keepDays) && cfg.keepDays > 0 && cfg.keepDays <= 190 ? cfg.keepDays : 183; // ADR 1053: six months
   const onlyHashtagged = cfg.onlyHashtagged !== false;
   const clean = (list) => {
     const seen = new Set();
@@ -211,7 +222,10 @@ export async function run({ configPath, outDir, listUrl = "", loadList = loadCha
       console.log(`channel list: could not be read (${String(e && e.message ? e.message : e)}) — using channels.json and keeping every file`);
     }
   }
-  if (!fromList) channels = clean(cfg.channels);
+  if (!fromList) {
+    channels = clean(cfg.channels);
+    console.log(`WARNING: the channel list from the dashboard was NOT used; only the ${channels.length} channel(s) of channels.json are collected (ADR 1053). Set the repo variable CHANNELS_URL.`);
+  }
   await fs.mkdir(outDir, { recursive: true });
 
   if (fromList) {
@@ -230,13 +244,13 @@ export async function run({ configPath, outDir, listUrl = "", loadList = loadCha
   for (const channel of order) {
     const file = path.join(outDir, `${channel}.json`);
     const old = olds.get(channel);
-    const oldEntry = { channel, ok: true, count: old?.posts?.length ?? 0, newestId: old?.posts?.[0]?.id ?? null, newestT: old?.posts?.[0]?.t ?? null, backfillDone: old?.backfillDone === true };
+    const oldEntry = { channel, title: old?.title ?? null, ok: true, count: old?.posts?.length ?? 0, newestId: old?.posts?.[0]?.id ?? null, newestT: old?.posts?.[0]?.t ?? null, backfillDone: old?.backfillDone === true };
     if (Date.now() > deadline) { entries.set(channel, { ...oldEntry, skipped: true }); continue; }
     try {
       const res = await collectChannel(channel, old, { now, keepDays, getPage, gapMs, onlyHashtagged, deadline });
       const { pages, ...saved } = res;
       await fs.writeFile(file, JSON.stringify(saved));
-      entries.set(channel, { channel, ok: true, count: saved.posts.length, newestId: saved.posts[0]?.id ?? null, newestT: saved.posts[0]?.t ?? null, backfillDone: saved.backfillDone });
+      entries.set(channel, { channel, title: saved.title ?? null, ok: true, count: saved.posts.length, newestId: saved.posts[0]?.id ?? null, newestT: saved.posts[0]?.t ?? null, backfillDone: saved.backfillDone });
       console.log(`${channel}: posts=${saved.posts.length} pages=${pages} backfillDone=${saved.backfillDone}`);
     } catch (e) {
       const err = String(e && e.message ? e.message : e);
