@@ -23,7 +23,7 @@ jobs:
           path: out
       - name: Collect
         env:
-          CHANNELS_URL: ${{ vars.CHANNELS_URL }}   # repo variable: https://api.caferavand.ir/v1/tg-channels/public
+          CHANNELS_URL: ${{ vars.CHANNELS_URL || 'https://api.caferavand.ir/v1/tg-channels/public' }}   # repo variable: https://api.caferavand.ir/v1/tg-channels/public
           BUDGET_MIN: "38"
         run: |
           mkdir -p out
